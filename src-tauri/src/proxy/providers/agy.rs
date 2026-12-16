@@ -184,12 +184,25 @@ impl ProviderAdapter for AgyAdapter {
     }
 
     fn extract_base_url(&self, provider: &Provider) -> Result<String, ProxyError> {
+        // SAP AI Core: upstream origin is the tenant's AI_API_URL; the deployment
+        // generateContent path is appended during endpoint rewriting.
+        if provider.is_sap_ai_core() {
+            return Ok(crate::proxy::sap_url::SapConfig::from_provider(provider)?.api_base_url);
+        }
         Ok(gateway_url(
             env_text(provider, "GOOGLE_GEMINI_BASE_URL").unwrap_or(GOOGLE_GEMINI_API_URL),
         ))
     }
 
     fn extract_auth(&self, provider: &Provider) -> Option<AuthInfo> {
+        // SAP AI Core: placeholder; the real bearer token is minted from the
+        // service key and injected per request by the forwarder.
+        if provider.is_sap_ai_core() {
+            return Some(AuthInfo::new(
+                "sap_ai_core_placeholder".to_string(),
+                AuthStrategy::SapAiCore,
+            ));
+        }
         let key = env_text(provider, "GEMINI_API_KEY")?.to_string();
         let protocol = row_wire_protocol(&provider.settings_config);
         let strategy = if protocol == WIRE_OPENAI {

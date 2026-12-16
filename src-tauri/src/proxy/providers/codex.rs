@@ -1211,6 +1211,12 @@ impl ProviderAdapter for CodexAdapter {
             return Ok(super::XAI_API_BASE_URL.to_string());
         }
 
+        // SAP AI Core: upstream origin is the tenant's AI_API_URL; the
+        // deployment /responses path is appended during endpoint rewriting.
+        if provider.is_sap_ai_core() {
+            return Ok(crate::proxy::sap_url::SapConfig::from_provider(provider)?.api_base_url);
+        }
+
         // 1. 尝试直接获取 base_url 字段
         if let Some(url) = provider
             .settings_config
@@ -1280,6 +1286,15 @@ impl ProviderAdapter for CodexAdapter {
             return Some(AuthInfo::new(
                 "xai_oauth_placeholder".to_string(),
                 AuthStrategy::XaiOAuth,
+            ));
+        }
+
+        // SAP AI Core: placeholder; the real bearer token is minted from the
+        // service key and injected per request by the forwarder.
+        if provider.is_sap_ai_core() {
+            return Some(AuthInfo::new(
+                "sap_ai_core_placeholder".to_string(),
+                AuthStrategy::SapAiCore,
             ));
         }
 

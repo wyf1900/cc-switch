@@ -1367,6 +1367,14 @@ pub fn run() {
                 log::info!("✓ XaiOAuthManager initialized");
             }
 
+            // SAP AI Core OAuth（client-credentials，无交互登录）
+            {
+                use commands::SapOAuthState;
+
+                app.manage(SapOAuthState::default());
+                log::info!("✓ SapOAuthManager initialized");
+            }
+
             // Antigravity 官方账号（授权中心加号、切 agy 的全局登录）
             {
                 use crate::services::agy_account::AgyAccountManager;
@@ -1775,6 +1783,7 @@ pub fn run() {
             // Fetch OpenAI-compatible and Anthropic model lists. Response data structure:
             // data[].id, data[]?.owned_by. Special: supports Zhipu OpenAI Responses models[].slug.
             commands::fetch_models_for_config,
+            commands::fetch_sap_ai_core_models,
             commands::get_agy_models,
             commands::get_opencode_models,
             // ours: endpoint speed test + custom endpoint management

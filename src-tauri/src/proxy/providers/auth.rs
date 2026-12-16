@@ -97,6 +97,15 @@ pub enum AuthStrategy {
     ///
     /// access token 由 xAI Device Code 流程获取并由 forwarder 动态注入。
     XaiOAuth,
+
+    /// SAP AI Core 认证方式（OAuth2 client-credentials）
+    ///
+    /// - Header: `Authorization: Bearer <access_token>`
+    /// - Header: `AI-Resource-Group: <resource_group>` (来自 forwarder 注入)
+    ///
+    /// access token 由 SAP 服务密钥（clientid/clientsecret）换取并由 forwarder
+    /// 动态注入；上游是各模型的 deployment 端点。
+    SapAiCore,
 }
 
 #[cfg(test)]
@@ -109,6 +118,7 @@ mod tests {
         assert_ne!(AuthStrategy::Anthropic, AuthStrategy::Bearer);
         assert_ne!(AuthStrategy::Bearer, AuthStrategy::Google);
         assert_ne!(AuthStrategy::CodexOAuth, AuthStrategy::XaiOAuth);
+        assert_ne!(AuthStrategy::XaiOAuth, AuthStrategy::SapAiCore);
     }
 
     #[test]
@@ -157,6 +167,7 @@ mod tests {
             AuthStrategy::GoogleOAuth,
             AuthStrategy::GitHubCopilot,
             AuthStrategy::CodexOAuth,
+            AuthStrategy::SapAiCore,
         ];
 
         for (i, s1) in strategies.iter().enumerate() {

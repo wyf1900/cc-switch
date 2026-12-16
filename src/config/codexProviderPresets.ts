@@ -40,7 +40,7 @@ export interface CodexProviderPreset extends PresetFamilyFields {
   // Codex API 格式
   apiFormat?: CodexApiFormat;
   // 仅用于区分托管认证来源；各 OAuth provider 的认证流程彼此独立。
-  providerType?: "codex_oauth" | "xai_oauth" | "github_copilot";
+  providerType?: "codex_oauth" | "xai_oauth" | "github_copilot" | "sap_ai_core";
   // OAuth 预设：隐藏 API Key 输入，保存前要求已登录托管账号
   requiresOAuth?: boolean;
   // Codex Chat 本地路由模式下的模型目录
@@ -242,6 +242,21 @@ export const codexProviderPresets: CodexProviderPreset[] = [
     },
     icon: "openai",
     iconColor: "#00A67E",
+  },
+  {
+    name: "SAP AI Core",
+    websiteUrl: "https://help.sap.com/docs/sap-ai-core",
+    // SAP AI Core 用服务密钥（OAuth2 client-credentials）换 token，每个模型对应一个
+    // deployment。Codex 走 SAP 原生 /responses（.../deployments/{id}/responses），
+    // 无需 Responses↔Chat 转换。服务密钥存 meta.sapAiCore，由共享的 SapAiCoreFields
+    // 面板填写（cc-switch 自动发现 deployment）；auth/config 留空，真实配置不走
+    // config.toml。
+    category: "cloud_provider",
+    providerType: "sap_ai_core",
+    auth: {},
+    config: ``,
+    icon: "generic",
+    iconColor: "#0FAAFF",
   },
   {
     name: "GitHub Copilot",

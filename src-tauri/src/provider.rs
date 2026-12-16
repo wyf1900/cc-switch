@@ -109,6 +109,10 @@ impl Provider {
         ProviderKind::declared(self) == Some(ProviderKind::XaiOAuth)
     }
 
+    pub fn is_sap_ai_core(&self) -> bool {
+        ProviderKind::declared(self) == Some(ProviderKind::SapAiCore)
+    }
+
     pub fn is_github_copilot(&self) -> bool {
         ProviderKind::of(self) == Some(ProviderKind::GitHubCopilot)
     }
@@ -117,6 +121,7 @@ impl Provider {
         self.is_github_copilot()
             || self.is_codex_oauth()
             || self.is_xai_oauth()
+            || self.is_sap_ai_core()
             || self.claude_base_url_contains("chatgpt.com/backend-api/codex")
     }
 
@@ -750,6 +755,11 @@ pub struct ProviderMeta {
         skip_serializing_if = "Option::is_none"
     )]
     pub stack_models: Option<Vec<ClaudeStackModel>>,
+    /// SAP AI Core 的上游配置（服务密钥 + deployment 映射）。放在 meta 而不是
+    /// settings_config，因为 Claude Code 表单的 env 同步逻辑会覆盖 settings_config
+    /// 里的未知顶层键；meta 由 cc-switch 内部持有，也不会写进 ~/.claude。
+    #[serde(rename = "sapAiCore", default, skip_serializing_if = "Option::is_none")]
+    pub sap_ai_core: Option<serde_json::Value>,
 }
 
 /// Stack 模式下 Claude Code 供应商发布的一个模型。

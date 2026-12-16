@@ -42,6 +42,8 @@ import { CopilotAuthSection } from "./CopilotAuthSection";
 import { CustomUserAgentField } from "./CustomUserAgentField";
 import { BillingMultiplierField } from "./BillingMultiplierField";
 import { LocalProxyRequestOverridesField } from "./LocalProxyRequestOverridesField";
+import { SapAiCoreFields, type SapAiCoreConfig } from "./SapAiCoreFields";
+import { fetchSapAiCoreModels } from "@/lib/api/model-fetch";
 import {
   UpstreamStreamModeField,
   toUpstreamStreamModeChoice,
@@ -504,7 +506,15 @@ export function ClaudeDesktopProviderForm({
   const usesManagedOAuth =
     activePreset?.requiresOAuth === true ||
     isOAuthProviderType(activeProviderType);
-  const effectiveMode: "direct" | "proxy" = usesManagedOAuth ? "proxy" : mode;
+  // SAP AI Core: managed via a service key (not OAuth login). Keyless + proxy
+  // like the OAuth upstreams, but the service key is entered in the shared
+  // SapAiCoreFields panel and stored in meta.sapAiCore.
+  const isSapAiCore = activeProviderType === "sap_ai_core";
+  const [sapAiCoreDraft, setSapAiCoreDraft] = useState<SapAiCoreConfig>(
+    () => (initialData?.meta?.sapAiCore as SapAiCoreConfig) ?? {},
+  );
+  const effectiveMode: "direct" | "proxy" =
+    usesManagedOAuth || isSapAiCore ? "proxy" : mode;
   const needsModelMapping = effectiveMode === "proxy";
   // 直连卡也能当路由、进聚合，所以不看接入方式；Copilot 的转发会跳过 UA 和请求覆盖。
   const supportsRequestOverrides = !isOfficial && !usesAutomaticCopilotFormat;
@@ -562,10 +572,10 @@ export function ClaudeDesktopProviderForm({
     ...(isOfficial
       ? []
       : [
-          ...(usesManagedOAuth
+          ...(usesManagedOAuth || isSapAiCore
             ? []
             : apiKeyIssues(t, "apiKey", Boolean(apiKey.trim()))),
-          ...urlIssues(t, "baseUrl", baseUrl),
+          ...(isSapAiCore ? [] : urlIssues(t, "baseUrl", baseUrl)),
           ...routeIssues(),
           ...(supportsRequestOverrides
             ? routeOptionIssues({
@@ -869,6 +879,25 @@ export function ClaudeDesktopProviderForm({
       await handleFetchManagedModels();
       return;
     }
+    if (isSapAiCore) {
+      setIsFetchingModels(true);
+      try {
+        const models = await fetchSapAiCoreModels({
+          clientId: sapAiCoreDraft.clientId ?? "",
+          clientSecret: sapAiCoreDraft.clientSecret ?? "",
+          tokenUrl: sapAiCoreDraft.tokenUrl ?? "",
+          apiBaseUrl: sapAiCoreDraft.apiBaseUrl ?? "",
+          resourceGroup: sapAiCoreDraft.resourceGroup,
+        });
+        setFetchedModels(models);
+        notifyFetchedModelCount(models.length);
+      } catch (err) {
+        showFetchModelsError(err, t);
+      } finally {
+        setIsFetchingModels(false);
+      }
+      return;
+    }
     if (!baseUrl.trim() || !apiKey.trim()) {
       showFetchModelsError(null, t, {
         hasBaseUrl: Boolean(baseUrl.trim()),
@@ -1049,16 +1078,26 @@ export function ClaudeDesktopProviderForm({
     const env = clonePlainRecord(settingsConfig.env);
     delete env.ANTHROPIC_AUTH_TOKEN;
     delete env.ANTHROPIC_API_KEY;
-    settingsConfig.env = usesManagedOAuth
+    settingsConfig.env = isSapAiCore
       ? {
+          // SAP is keyless; the real config is meta.sapAiCore. Keep a non-empty
+          // base-URL snapshot (the proxy validation requires one for declared
+          // managed providers; the forwarder uses meta.sapAiCore.apiBaseUrl).
           ...env,
-          ANTHROPIC_BASE_URL: baseUrl.trim().replace(/\/+$/, ""),
+          ANTHROPIC_BASE_URL: (sapAiCoreDraft.apiBaseUrl ?? "")
+            .trim()
+            .replace(/\/+$/, ""),
         }
-      : {
-          ...env,
-          ANTHROPIC_BASE_URL: baseUrl.trim().replace(/\/+$/, ""),
-          [apiKeyField]: apiKey.trim(),
-        };
+      : usesManagedOAuth
+        ? {
+            ...env,
+            ANTHROPIC_BASE_URL: baseUrl.trim().replace(/\/+$/, ""),
+          }
+        : {
+            ...env,
+            ANTHROPIC_BASE_URL: baseUrl.trim().replace(/\/+$/, ""),
+            [apiKeyField]: apiKey.trim(),
+          };
 
     const routeMap = routeEntries.reduce<
       Record<string, ClaudeDesktopModelRoute>
@@ -1113,6 +1152,9 @@ export function ClaudeDesktopProviderForm({
       delete meta.claudeReasoningEffort;
     }
     meta.providerType = activeProviderType;
+    if (isSapAiCore) {
+      meta.sapAiCore = sapAiCoreDraft;
+    }
     meta.authBinding =
       activeProviderType === "github_copilot"
         ? {
@@ -1213,7 +1255,12 @@ export function ClaudeDesktopProviderForm({
 
         {!isOfficial && (
           <>
-            {usesManagedOAuth ? (
+            {isSapAiCore ? (
+              <SapAiCoreFields
+                value={sapAiCoreDraft}
+                onChange={setSapAiCoreDraft}
+              />
+            ) : usesManagedOAuth ? (
               <div className="rounded-lg border border-border bg-subtle p-3">
                 {activeProviderType === "github_copilot" ? (
                   <CopilotAuthSection
@@ -1259,28 +1306,30 @@ export function ClaudeDesktopProviderForm({
               />
             )}
 
-            <EndpointField
-              id="baseUrl"
-              label={t("providerForm.apiEndpoint")}
-              value={baseUrl}
-              onChange={(v) => setBaseUrl(v)}
-              placeholder={t("providerForm.apiEndpointPlaceholder")}
-              hint={
-                needsModelMapping && apiFormat === "openai_responses"
-                  ? t("providerForm.apiHintResponses")
-                  : needsModelMapping && apiFormat === "openai_chat"
-                    ? t("providerForm.apiHintOAI")
-                    : needsModelMapping && apiFormat === "gemini_native"
-                      ? t("providerForm.apiHintGeminiNative")
-                      : t("providerForm.apiHint")
-              }
-              error={errorFor("baseUrl")}
-              showManageButton={false}
-            />
+            {!isSapAiCore && (
+              <EndpointField
+                id="baseUrl"
+                label={t("providerForm.apiEndpoint")}
+                value={baseUrl}
+                onChange={(v) => setBaseUrl(v)}
+                placeholder={t("providerForm.apiEndpointPlaceholder")}
+                hint={
+                  needsModelMapping && apiFormat === "openai_responses"
+                    ? t("providerForm.apiHintResponses")
+                    : needsModelMapping && apiFormat === "openai_chat"
+                      ? t("providerForm.apiHintOAI")
+                      : needsModelMapping && apiFormat === "gemini_native"
+                        ? t("providerForm.apiHintGeminiNative")
+                        : t("providerForm.apiHint")
+                }
+                error={errorFor("baseUrl")}
+                showManageButton={false}
+              />
+            )}
 
             {/* 完整 URL 跟着地址框：只对路由模式下的自定义供应商开放
                 （托管账号地址由后端固定；直连模式无法表达完整 URL）。 */}
-            {!usesManagedOAuth && needsModelMapping && (
+            {!usesManagedOAuth && !isSapAiCore && needsModelMapping && (
               <FullUrlToggle
                 checked={isFullUrl}
                 onCheckedChange={setIsFullUrl}

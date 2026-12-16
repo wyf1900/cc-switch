@@ -257,6 +257,16 @@ export interface ProviderMeta {
   githubAccountId?: string;
   // Stack 模式下这家 Claude Code 供应商发布的模型；没有时按模型映射发布，空列表什么都不发布
   stackModels?: ClaudeStackModel[];
+  // SAP AI Core 上游配置（服务密钥 + deployment 映射）。放在 meta 而不是
+  // settingsConfig：Claude 表单的 env 同步会覆盖 settingsConfig 的未知顶层键。
+  sapAiCore?: {
+    clientId?: string;
+    clientSecret?: string;
+    tokenUrl?: string;
+    apiBaseUrl?: string;
+    resourceGroup?: string;
+    deployments?: { model: string; deploymentId: string }[];
+  };
 }
 
 // Stack 模式下 Claude Code 供应商发布的一个模型

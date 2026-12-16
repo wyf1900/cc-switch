@@ -33,6 +33,7 @@ pub mod gemini_shadow;
 pub(crate) mod inline_think;
 pub(crate) mod reasoning_bridge;
 pub(crate) mod responses_late_arguments;
+pub mod sap_oauth_auth;
 pub mod streaming;
 pub mod streaming_codex_anthropic;
 pub mod streaming_codex_chat;
@@ -125,6 +126,9 @@ pub enum ProviderType {
     CodexOAuth,
     /// xAI Grok OAuth（需要 Anthropic ↔ Responses API 转换）
     XaiOAuth,
+    /// SAP AI Core (OAuth2 client-credentials + AI-Resource-Group，上游是各
+    /// 模型的 deployment 端点；Claude 走 Bedrock Anthropic `/invoke` schema)
+    SapAiCore,
 }
 
 /// 根据 AppType 获取对应的适配器

@@ -61,7 +61,8 @@ export interface ProviderPreset extends PresetFamilyFields {
   // 供应商类型标识（用于特殊供应商检测）
   // - "github_copilot": GitHub Copilot 供应商（需要 OAuth 认证）
   // - "codex_oauth": OpenAI Codex via ChatGPT Plus/Pro 反代（需要 OAuth 认证）
-  providerType?: "github_copilot" | "codex_oauth" | "xai_oauth";
+  // - "sap_ai_core": SAP AI Core（OAuth2 client-credentials + deployment 路由）
+  providerType?: "github_copilot" | "codex_oauth" | "xai_oauth" | "sap_ai_core";
 
   // 是否需要 OAuth 认证（而非 API Key）
   requiresOAuth?: boolean;
@@ -2738,6 +2739,29 @@ export const providerPresets: ProviderPreset[] = [
     },
     icon: "azure",
     iconColor: "#0078D4",
+  },
+  {
+    name: "SAP AI Core",
+    websiteUrl: "https://help.sap.com/docs/sap-ai-core",
+    apiKeyUrl:
+      "https://help.sap.com/docs/sap-ai-core/sap-ai-core-service-guide/create-service-key",
+    // SAP AI Core 不直接暴露 Anthropic 原生 API：它用 XSUAA 服务密钥做 OAuth2
+    // client-credentials 鉴权（clientid/clientsecret/url 换取短期 bearer token），
+    // 每个模型对应一个 deployment，Claude 走 AWS Bedrock Anthropic schema
+    // （body 带 anthropic_version: bedrock-2023-05-31、不带 model，端点
+    // .../v2/inference/deployments/{id}/invoke[-with-response-stream]），并要求
+    // 请求头带 AI-Resource-Group。cc-switch 的本地代理读取 meta.sapAiCore 里的
+    // 服务密钥换 token、调用 /v2/lm/deployments 自动发现 deployment、按模型匹配
+    // 改写 URL、补 AI-Resource-Group，因此 Claude Code 照常发 /v1/messages 即可。
+    // 用户只需填服务密钥（BTP → AI Core 实例的 Service Key 里的 clientid /
+    // clientsecret / url / serviceurls.AI_API_URL）和资源组，deployment 自动解析：
+    // 只有一个运行中的 deployment 时直接用它，多个时按模型名匹配。服务密钥存在
+    // meta.sapAiCore，由共享的 SapAiCoreFields 面板填写（不走 settingsConfig）。
+    providerType: "sap_ai_core",
+    settingsConfig: {},
+    category: "cloud_provider",
+    icon: "generic",
+    iconColor: "#0FAAFF",
   },
   {
     name: "Fireworks AI",

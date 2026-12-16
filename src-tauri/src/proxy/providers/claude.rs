@@ -580,6 +580,10 @@ impl ClaudeAdapter {
             return ProviderType::XaiOAuth;
         }
 
+        if provider.is_sap_ai_core() {
+            return ProviderType::SapAiCore;
+        }
+
         if self.is_github_copilot(provider) {
             return ProviderType::GitHubCopilot;
         }
@@ -810,6 +814,12 @@ impl ProviderAdapter for ClaudeAdapter {
             return Ok(super::XAI_API_BASE_URL.to_string());
         }
 
+        // SAP AI Core: the upstream origin is the tenant's AI_API_URL from the
+        // service key; the deployment path is appended during endpoint rewriting.
+        if provider.is_sap_ai_core() {
+            return Ok(crate::proxy::sap_url::SapConfig::from_provider(provider)?.api_base_url);
+        }
+
         // 1. 从 env 中获取
         if let Some(env) = provider.settings_config.get("env") {
             if let Some(url) = env.get("ANTHROPIC_BASE_URL").and_then(|v| v.as_str()) {
@@ -873,6 +883,15 @@ impl ProviderAdapter for ClaudeAdapter {
             return Some(AuthInfo::new(
                 "xai_oauth_placeholder".to_string(),
                 AuthStrategy::XaiOAuth,
+            ));
+        }
+
+        // SAP AI Core: placeholder; the real bearer token is minted from the
+        // service key and injected per request by the forwarder.
+        if provider_type == ProviderType::SapAiCore {
+            return Some(AuthInfo::new(
+                "sap_ai_core_placeholder".to_string(),
+                AuthStrategy::SapAiCore,
             ));
         }
 
@@ -1021,6 +1040,11 @@ impl ProviderAdapter for ClaudeAdapter {
                 ]
             }
             AuthStrategy::XaiOAuth => {
+                vec![(HeaderName::from_static("authorization"), hv(&bearer)?)]
+            }
+            AuthStrategy::SapAiCore => {
+                // Bearer token injected by the forwarder; the AI-Resource-Group
+                // header is added there too (it is not derivable from AuthInfo).
                 vec![(HeaderName::from_static("authorization"), hv(&bearer)?)]
             }
             AuthStrategy::GitHubCopilot => {

@@ -169,6 +169,15 @@ opt-level = "s"
 panic = "unwind"
 strip = "symbols"
 
+# Cargo 默认让 build-override（proc-macro 与 build.rs）继承 release 的 strip = "symbols"。
+# Rust 调用内置的 rust-objcopy（llvm-strip）裁剪 Mach-O .dylib 时，若 nindirectsyms 为奇数，
+# 不会在 indirect symbol table 后补齐 4 字节对齐填充，导致 LC_SYMTAB 的 stroff 仅 4 字节对齐（非 8 字节对齐）。
+# 新版 macOS（macOS 26+ / Xcode 27+）的 dyld 在 dlopen proc-macro .dylib 时严格校验 8 字节对齐，
+# 报 "mis-aligned LINKEDIT string pool"，进而使 rustc 报 E0463: can't find crate for proc_macro_hack / phf_macros。
+# 构建期宿主产物无需 strip，显式关闭以规避 llvm-objcopy 的 Mach-O 对齐缺陷并节省构建耗时。
+[profile.release.build-override]
+strip = "none"
+
 [dev-dependencies]
 serial_test = "3"
 tauri = { version = "2.8.2", features = ["test"] }

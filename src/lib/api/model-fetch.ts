@@ -159,6 +159,26 @@ export async function fetchXaiOauthModels(
 }
 
 /**
+ * 用 SAP AI Core 服务密钥查询已部署的模型（调用 /v2/lm/deployments）。
+ * 同时充当"测试服务密钥"：密钥不对时会在这里报错而不是等到首次调用。
+ */
+export async function fetchSapAiCoreModels(config: {
+  clientId: string;
+  clientSecret: string;
+  tokenUrl: string;
+  apiBaseUrl: string;
+  resourceGroup?: string;
+}): Promise<FetchedModel[]> {
+  return invoke("fetch_sap_ai_core_models", {
+    clientId: config.clientId,
+    clientSecret: config.clientSecret,
+    tokenUrl: config.tokenUrl,
+    apiBaseUrl: config.apiBaseUrl,
+    resourceGroup: config.resourceGroup || null,
+  });
+}
+
+/**
  * 根据错误类型显示对应的 toast 提示
  */
 export function showFetchModelsError(

@@ -106,6 +106,7 @@ import {
   setCodexModelName as setCodexModelNameInConfig,
 } from "@/utils/codexConfigUtils";
 import { getCodexCustomTemplate } from "@/config/codexTemplates";
+import { SapAiCoreFields, type SapAiCoreConfig } from "./SapAiCoreFields";
 import CodexConfigEditor from "./CodexConfigEditor";
 import { CommonConfigEditor } from "./CommonConfigEditor";
 import GeminiConfigEditor from "./GeminiConfigEditor";
@@ -247,11 +248,12 @@ type PresetEntry = {
 
 function getPresetProviderType(
   preset: PresetEntry["preset"] | null | undefined,
-): "github_copilot" | "codex_oauth" | "xai_oauth" | undefined {
+): "github_copilot" | "codex_oauth" | "xai_oauth" | "sap_ai_core" | undefined {
   if (!preset || !("providerType" in preset)) return undefined;
   return preset.providerType === "github_copilot" ||
     preset.providerType === "codex_oauth" ||
-    preset.providerType === "xai_oauth"
+    preset.providerType === "xai_oauth" ||
+    preset.providerType === "sap_ai_core"
     ? preset.providerType
     : undefined;
 }
@@ -1157,6 +1159,13 @@ function ProviderFormFull({
   const isXaiOauthProvider =
     (appId === "claude" || appId === "codex") &&
     (presetProviderType === "xai_oauth" || initialProviderType === "xai_oauth");
+  const isSapAiCoreProvider =
+    (appId === "claude" ||
+      appId === "codex" ||
+      appId === "agy" ||
+      appId === "gemini") &&
+    (presetProviderType === "sap_ai_core" ||
+      initialProviderType === "sap_ai_core");
   const wasCodexOfficialManagedOauthBound =
     appId === "codex" &&
     Boolean(resolveManagedAccountId(initialData?.meta, "codex_oauth"));
@@ -1206,6 +1215,12 @@ function ProviderFormFull({
     getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
   });
+
+  // SAP AI Core upstream config lives in meta.sapAiCore, edited via the shared
+  // SapAiCoreFields panel (decoupled from the per-app config editor).
+  const [sapAiCoreDraft, setSapAiCoreDraft] = useState<SapAiCoreConfig>(
+    () => (initialData?.meta?.sapAiCore as SapAiCoreConfig) ?? {},
+  );
 
   const {
     geminiEnv,
@@ -2265,7 +2280,15 @@ function ProviderFormFull({
         ? "codex_oauth"
         : isXaiOauthProvider
           ? "xai_oauth"
-          : undefined;
+          : isSapAiCoreProvider
+            ? "sap_ai_core"
+            : undefined;
+
+    // SAP AI Core 上游配置存进 meta（与各 app 的配置编辑器解耦）。SAP 供应商用
+    // 共享面板的草稿；否则沿用已存的。
+    const sapAiCoreMeta = isSapAiCoreProvider
+      ? sapAiCoreDraft
+      : (initialData?.meta?.sapAiCore as SapAiCoreConfig | undefined);
 
     // 动过列表才存；清空了存空列表（什么都不发布），和没配（跟着映射）区分开。
     const stackModels =
@@ -2276,6 +2299,8 @@ function ProviderFormFull({
     const nextMeta: ProviderMeta = {
       ...(baseMeta ?? {}),
       opencodeConfigFormat: isNativeOpencode ? "v2" : undefined,
+      // SAP AI Core 的上游配置（服务密钥 + deployment 映射）
+      sapAiCore: sapAiCoreMeta,
       // Claude Code、Codex、Gemini CLI 的通用配置片段已冻结：沿用行里原有的标记，新增时
       // 由后端写 true（兼容旧版）。
       commonConfigEnabled:
@@ -2866,11 +2891,19 @@ function ProviderFormFull({
             }
           />
 
-          {appId === "claude" && (
+          {isSapAiCoreProvider && (
+            <SapAiCoreFields
+              value={sapAiCoreDraft}
+              onChange={setSapAiCoreDraft}
+            />
+          )}
+
+          {appId === "claude" && !isSapAiCoreProvider && (
             <ClaudeFormFields
               actionsRef={claudeActions}
               providerId={providerId}
               shouldShowApiKey={
+                !isSapAiCoreProvider &&
                 (category !== "cloud_provider" ||
                   hasApiKeyField(form.getValues("settingsConfig"), "claude")) &&
                 shouldShowApiKey(form.getValues("settingsConfig"), isEditMode)
@@ -2970,7 +3003,7 @@ function ProviderFormFull({
             />
           )}
 
-          {appId === "codex" && (
+          {appId === "codex" && !isSapAiCoreProvider && (
             <>
               <CodexFormFields
                 actionsRef={codexActions}
@@ -3067,7 +3100,7 @@ function ProviderFormFull({
             </>
           )}
 
-          {usesGeminiStyleForm(appId) && (
+          {usesGeminiStyleForm(appId) && !isSapAiCoreProvider && (
             <GeminiFormFields
               appId={appId as "gemini" | "agy"}
               providerId={providerId}
@@ -3107,19 +3140,21 @@ function ProviderFormFull({
             />
           )}
 
-          {appId === "agy" && category !== "official" && (
-            <AgyGatewayFields
-              actionsRef={agyActions}
-              value={agyGateway}
-              onChange={setAgyGateway}
-              apiKey={geminiApiKey}
-              baseUrl={geminiBaseUrl}
-              billingMultiplier={billingMultiplier}
-              onBillingMultiplierChange={
-                supportsBillingMultiplier ? setBillingMultiplier : undefined
-              }
-            />
-          )}
+          {appId === "agy" &&
+            category !== "official" &&
+            !isSapAiCoreProvider && (
+              <AgyGatewayFields
+                actionsRef={agyActions}
+                value={agyGateway}
+                onChange={setAgyGateway}
+                apiKey={geminiApiKey}
+                baseUrl={geminiBaseUrl}
+                billingMultiplier={billingMultiplier}
+                onBillingMultiplierChange={
+                  supportsBillingMultiplier ? setBillingMultiplier : undefined
+                }
+              />
+            )}
 
           {appId === "agy" && category === "official" && (
             <OfficialAccountManagedInfo

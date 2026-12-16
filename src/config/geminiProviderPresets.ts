@@ -39,6 +39,8 @@ export interface GeminiProviderPreset extends PresetFamilyFields {
   // 图标配置
   icon?: string; // 图标名称
   iconColor?: string; // 图标颜色
+  // 托管认证来源标识（SAP AI Core：服务密钥存 meta.sapAiCore，走共享面板）
+  providerType?: "sap_ai_core";
 }
 
 export const geminiProviderPresets: GeminiProviderPreset[] = [
@@ -60,6 +62,21 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     },
     icon: "gemini",
     iconColor: "#4285F4",
+  },
+  {
+    name: "SAP AI Core",
+    websiteUrl: "https://help.sap.com/docs/sap-ai-core",
+    // SAP AI Core 用服务密钥（OAuth2 client-credentials）换 token，每个模型对应一个
+    // deployment。Antigravity / Gemini CLI 走 SAP 原生 Vertex generateContent
+    // （.../v2/inference/deployments/{id}/models/{model}:generateContent），无需转换。
+    // 服务密钥存 meta.sapAiCore，由共享的 SapAiCoreFields 面板填写（cc-switch 自动
+    // 发现 deployment）；settingsConfig 留空。
+    providerType: "sap_ai_core",
+    category: "cloud_provider",
+    settingsConfig: {},
+    description: "SAP AI Core（服务密钥，自动发现 Gemini 部署）",
+    icon: "generic",
+    iconColor: "#0FAAFF",
   },
   // ===== 赞助商预设：文件顺序与 README 赞助商表对齐（仅维护约定；应用内一律按显示名排序，不置顶）=====
   {

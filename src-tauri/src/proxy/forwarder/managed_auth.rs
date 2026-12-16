@@ -159,4 +159,81 @@ impl RequestForwarder {
             }
         }
     }
+
+    /// Resolve everything a SAP AI Core request needs: a live bearer token (from
+    /// the service-key client-credentials flow), the resource group for the
+    /// `AI-Resource-Group` header, and the deployment id for `model`. The
+    /// deployment is taken from an explicit model→deployment map when the config
+    /// has one, otherwise discovered from the AI Core deployments API so the user
+    /// never has to paste a deployment id. Unlike the other managed upstreams the
+    /// credential is the service key in the provider config, not a bound account.
+    pub(super) async fn resolve_sap_request(
+        &self,
+        provider: &Provider,
+        model: Option<&str>,
+    ) -> Result<SapRequestResolution, ProxyError> {
+        let Some(app_handle) = &self.app_handle else {
+            return Err(ProxyError::AuthError(
+                "SAP AI Core 认证不可用（无 AppHandle）".to_string(),
+            ));
+        };
+        let config = crate::proxy::sap_url::SapConfig::from_provider(provider)?;
+        let sap_state = app_handle.state::<crate::commands::SapOAuthState>();
+        let manager = &sap_state.0;
+
+        let token = manager
+            .get_valid_token(&config.credentials)
+            .await
+            .map_err(|error| {
+                log::error!("[SapAiCore] 获取 access_token 失败: {error}");
+                ProxyError::AuthError(format!("SAP AI Core 认证失败: {error}"))
+            })?;
+
+        // 1) Explicit model→deployment map, if the user configured one.
+        let mut deployment_id = config.resolve_deployment_id(model).map(str::to_string);
+
+        // 2) Otherwise discover deployments from the AI Core API and match.
+        if deployment_id.is_none() {
+            let deployments = manager
+                .list_deployments(
+                    &config.credentials,
+                    &config.api_base_url,
+                    &config.resource_group,
+                )
+                .await
+                .map_err(|error| {
+                    log::error!("[SapAiCore] 拉取 deployments 失败: {error}");
+                    ProxyError::AuthError(format!("SAP AI Core 获取 deployments 失败: {error}"))
+                })?;
+            deployment_id =
+                crate::proxy::sap_url::pick_deployment(&deployments, model).map(str::to_string);
+
+            if deployment_id.is_none() {
+                let available = deployments
+                    .iter()
+                    .filter(|d| d.is_running())
+                    .filter_map(|d| d.model_name.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(ProxyError::ConfigError(format!(
+                    "SAP AI Core 未找到 model `{}` 对应的 deployment；可用模型: [{}]",
+                    model.unwrap_or("<none>"),
+                    available
+                )));
+            }
+        }
+
+        Ok(SapRequestResolution {
+            token,
+            resource_group: config.resource_group,
+            deployment_id: deployment_id.expect("deployment_id resolved above"),
+        })
+    }
+}
+
+/// Everything resolved for a single SAP AI Core request.
+pub(crate) struct SapRequestResolution {
+    pub token: String,
+    pub resource_group: String,
+    pub deployment_id: String,
 }

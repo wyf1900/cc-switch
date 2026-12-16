@@ -57,7 +57,7 @@ export interface ClaudeDesktopProviderPreset extends PresetFamilyFields {
   mode: "direct" | "proxy";
   apiFormat?: ClaudeDesktopApiFormat;
   modelRoutes?: ClaudeDesktopRoutePreset[];
-  providerType?: "github_copilot" | "codex_oauth" | "xai_oauth";
+  providerType?: "github_copilot" | "codex_oauth" | "xai_oauth" | "sap_ai_core";
   requiresOAuth?: boolean;
   // 是否在 UI 中隐藏该预设（预设仍存在，仅不在列表中显示）
   hidden?: boolean;
@@ -1305,6 +1305,28 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     modelRoutes: brandedRoutes("grok-4.7", "grok-4.7", "grok-4.7"),
     icon: "xai",
     iconColor: "#000000",
+  },
+  {
+    name: "SAP AI Core",
+    websiteUrl: "https://help.sap.com/docs/sap-ai-core",
+    // SAP AI Core 用服务密钥换 token，Claude 走 SAP 的 Bedrock Anthropic 部署
+    // （本地路由改写到 .../deployments/{id}/invoke）。服务密钥存 meta.sapAiCore，
+    // 由共享的 SapAiCoreFields 面板填写；默认四档映射到 Claude 型号，自动发现
+    // deployment（单个直接用，多个按模型名匹配）。
+    category: "cloud_provider",
+    mode: "proxy",
+    apiFormat: "anthropic",
+    providerType: "sap_ai_core",
+    // Tenant-specific; the real AI_API_URL comes from the service key the user
+    // pastes into the SapAiCoreFields panel (stored in meta.sapAiCore).
+    baseUrl: "",
+    modelRoutes: brandedRoutes(
+      "claude-sonnet-4-5",
+      "claude-opus-4-1",
+      "claude-haiku-4-5",
+    ),
+    icon: "generic",
+    iconColor: "#0FAAFF",
   },
   {
     // 同 Claude Code 预设：OpenAI 平台 API Key，经路由转 Responses

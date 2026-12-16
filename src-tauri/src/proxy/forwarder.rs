@@ -1956,26 +1956,67 @@ impl RequestForwarder {
                 .as_ref()
                 .and_then(|meta| meta.impersonate_claude_code)
                 == Some(true);
-        let (effective_endpoint, passthrough_query) =
-            if let Some(copilot_endpoint) = copilot_endpoint_override.as_deref() {
-                rewrite_codex_endpoint_for_copilot(endpoint, copilot_endpoint)
-            } else if codex_responses_to_chat {
-                rewrite_codex_responses_endpoint_to_chat(endpoint)
-            } else if codex_responses_to_anthropic {
-                rewrite_codex_responses_endpoint_to_anthropic(endpoint)
-            } else if needs_transform && adapter.name() == "Claude" {
-                let api_format = resolved_claude_api_format
-                    .as_deref()
-                    .unwrap_or_else(|| super::providers::get_claude_api_format(provider));
-                rewrite_claude_transform_endpoint(endpoint, api_format, is_copilot, &mapped_body)
+        // SAP AI Core: resolve the token, resource group, and deployment id up
+        // front (one async step) so the sync endpoint rewrite and the later auth
+        // header injection reuse the same result instead of fetching twice. The
+        // request model is in the body for Claude/Codex but in the URL path for
+        // Gemini/Antigravity.
+        let sap_resolution = if provider.is_sap_ai_core() {
+            let model = if matches!(adapter.name(), "Antigravity" | "Gemini") {
+                gemini_path_model(endpoint)
             } else {
-                (
-                    endpoint.to_string(),
-                    split_endpoint_and_query(endpoint)
-                        .1
-                        .map(ToString::to_string),
-                )
+                mapped_body
+                    .get("model")
+                    .and_then(|m| m.as_str())
+                    .map(str::to_string)
             };
+            Some(self.resolve_sap_request(provider, model.as_deref()).await?)
+        } else {
+            None
+        };
+
+        let (effective_endpoint, passthrough_query) = if let Some(copilot_endpoint) =
+            copilot_endpoint_override.as_deref()
+        {
+            rewrite_codex_endpoint_for_copilot(endpoint, copilot_endpoint)
+        } else if codex_responses_to_chat {
+            rewrite_codex_responses_endpoint_to_chat(endpoint)
+        } else if codex_responses_to_anthropic {
+            rewrite_codex_responses_endpoint_to_anthropic(endpoint)
+        } else if let Some(resolution) = &sap_resolution {
+            // SAP AI Core: remap to the resolved deployment's endpoint per
+            // model family — Codex native /responses, Antigravity Gemini
+            // generateContent, Claude the Bedrock invoke path.
+            match adapter.name() {
+                "Codex" => rewrite_sap_codex_endpoint(endpoint, &resolution.deployment_id),
+                "Antigravity" | "Gemini" => {
+                    rewrite_sap_gemini_endpoint(endpoint, &resolution.deployment_id)
+                }
+                _ => rewrite_sap_claude_endpoint(endpoint, &resolution.deployment_id, &mapped_body),
+            }
+        } else if needs_transform && adapter.name() == "Claude" {
+            let api_format = resolved_claude_api_format
+                .as_deref()
+                .unwrap_or_else(|| super::providers::get_claude_api_format(provider));
+            rewrite_claude_transform_endpoint(endpoint, api_format, is_copilot, &mapped_body)
+        } else {
+            (
+                endpoint.to_string(),
+                split_endpoint_and_query(endpoint)
+                    .1
+                    .map(ToString::to_string),
+            )
+        };
+
+        // Bedrock body shaping applies only to Claude (Anthropic schema). Codex
+        // (Responses) and Antigravity (Gemini) forward to SAP's native schemas
+        // unchanged.
+        if provider.is_sap_ai_core() && adapter.name() == "Claude" {
+            let anthropic_beta = headers
+                .get("anthropic-beta")
+                .and_then(|value| value.to_str().ok());
+            crate::proxy::sap_url::apply_bedrock_body(&mut mapped_body, anthropic_beta);
+        }
 
         let codex_chat_base_is_full_endpoint =
             codex_responses_to_chat && base_url_is_full_endpoint(&base_url, "/chat/completions");
@@ -2420,6 +2461,8 @@ impl RequestForwarder {
         // Codex OAuth 需要注入的 ChatGPT-Account-Id（在动态 token 获取期间填充）
         let mut codex_oauth_account_id: Option<String> = None;
         let mut should_send_codex_oauth_session_headers = false;
+        // SAP AI Core 的 AI-Resource-Group（在动态 token 获取期间填充）
+        let mut sap_resource_group: Option<String> = None;
 
         // 获取认证头（提前准备，用于内联替换），同时保留仅用于日志脱敏的
         // 精确认证材料。实际日志永远不输出这些值。
@@ -2447,6 +2490,17 @@ impl RequestForwarder {
             if auth.strategy == AuthStrategy::XaiOAuth {
                 let token = self.xai_oauth_access_token(provider).await?;
                 auth = AuthInfo::new(token, AuthStrategy::XaiOAuth);
+            }
+
+            // SAP AI Core: mint a client-credentials token from the service key
+            // and capture the resource group for the AI-Resource-Group header.
+            if auth.strategy == AuthStrategy::SapAiCore {
+                // Reuse the token + resource group resolved before the endpoint
+                // rewrite (see `sap_resolution` above) to avoid a second fetch.
+                if let Some(resolution) = &sap_resolution {
+                    auth = AuthInfo::new(resolution.token.clone(), AuthStrategy::SapAiCore);
+                    sap_resource_group = Some(resolution.resource_group.clone());
+                }
             }
 
             for secret in std::iter::once(&auth.api_key).chain(auth.access_token.iter()) {
@@ -2615,6 +2669,13 @@ impl RequestForwarder {
         if let Some(ref account_id) = codex_oauth_account_id {
             if let Ok(value) = http::HeaderValue::from_str(account_id) {
                 ordered_headers.insert("chatgpt-account-id", value);
+            }
+        }
+
+        // SAP AI Core 的资源组：每个 inference 请求都必须带 AI-Resource-Group。
+        if let Some(ref resource_group) = sap_resource_group {
+            if let Ok(value) = http::HeaderValue::from_str(resource_group) {
+                ordered_headers.insert("ai-resource-group", value);
             }
         }
 

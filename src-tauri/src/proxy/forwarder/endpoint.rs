@@ -168,6 +168,101 @@ pub(super) fn rewrite_claude_transform_endpoint(
     (rewritten, passthrough_query)
 }
 
+/// Rewrite an inbound Anthropic `/v1/messages` request to the SAP AI Core
+/// Claude deployment endpoint (`.../deployments/{id}/invoke` or
+/// `.../invoke-with-response-stream`). The deployment id is resolved upstream
+/// (from the request model against the discovered deployment list) and passed
+/// in. Non-messages paths (e.g. `/v1/models`) pass through unchanged.
+pub(super) fn rewrite_sap_claude_endpoint(
+    endpoint: &str,
+    deployment_id: &str,
+    body: &Value,
+) -> (String, Option<String>) {
+    let (path, query) = split_endpoint_and_query(endpoint);
+    let passthrough_query = query.map(ToString::to_string);
+
+    if !is_claude_messages_path(path) {
+        return (endpoint.to_string(), passthrough_query);
+    }
+
+    let is_stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let target_path = crate::proxy::sap_url::deployment_invoke_path(deployment_id, is_stream);
+
+    let rewritten = match passthrough_query.as_deref() {
+        Some(query) if !query.is_empty() => format!("{target_path}?{query}"),
+        _ => target_path,
+    };
+    (rewritten, passthrough_query)
+}
+
+/// Rewrite an inbound Codex Responses request (`/responses` or
+/// `/v1/responses`) to the SAP AI Core deployment's native Responses endpoint.
+/// The deployment id is resolved upstream from the request model. Query is
+/// preserved; the body (including `model` and `stream`) passes through so SAP
+/// serves it natively without a Responses→Chat conversion.
+pub(super) fn rewrite_sap_codex_endpoint(
+    endpoint: &str,
+    deployment_id: &str,
+) -> (String, Option<String>) {
+    let (path, query) = split_endpoint_and_query(endpoint);
+    let passthrough_query = query.map(ToString::to_string);
+
+    let is_responses = matches!(
+        path,
+        "/responses" | "/v1/responses" | "/responses/compact" | "/v1/responses/compact"
+    );
+    if !is_responses {
+        return (endpoint.to_string(), passthrough_query);
+    }
+
+    let target_path = crate::proxy::sap_url::deployment_responses_path(deployment_id);
+    let rewritten = match passthrough_query.as_deref() {
+        Some(query) if !query.is_empty() => format!("{target_path}?{query}"),
+        _ => target_path,
+    };
+    (rewritten, passthrough_query)
+}
+
+/// Parse a Gemini path `/v1beta/models/{model}:{method}` into (model, method).
+pub(super) fn parse_gemini_model_method(path: &str) -> Option<(&str, &str)> {
+    let after = path.split("/models/").nth(1)?;
+    after.split_once(':')
+}
+
+/// The model id in a Gemini request path (normalized, `models/` prefix stripped).
+pub(super) fn gemini_path_model(endpoint: &str) -> Option<String> {
+    let (path, _) = split_endpoint_and_query(endpoint);
+    let (model, _) = parse_gemini_model_method(path)?;
+    Some(crate::proxy::gemini_url::normalize_gemini_model_id(model).to_string())
+}
+
+/// Rewrite an inbound Gemini request (`/v1beta/models/{model}:{method}`) to the
+/// SAP AI Core deployment's native Gemini endpoint
+/// (`.../deployments/{id}/models/{model}:{method}`). The deployment id is
+/// resolved upstream from the path model; the method (generateContent /
+/// streamGenerateContent / countTokens …) and the query (e.g. `alt=sse`) are
+/// preserved. Non-model paths pass through.
+pub(super) fn rewrite_sap_gemini_endpoint(
+    endpoint: &str,
+    deployment_id: &str,
+) -> (String, Option<String>) {
+    let (path, query) = split_endpoint_and_query(endpoint);
+    let passthrough_query = query.map(ToString::to_string);
+
+    let Some((model, method)) = parse_gemini_model_method(path) else {
+        return (endpoint.to_string(), passthrough_query);
+    };
+    let model = crate::proxy::gemini_url::normalize_gemini_model_id(model);
+    let target_path =
+        crate::proxy::sap_url::deployment_generate_content_path(deployment_id, model, method);
+
+    let rewritten = match passthrough_query.as_deref() {
+        Some(query) if !query.is_empty() => format!("{target_path}?{query}"),
+        _ => target_path,
+    };
+    (rewritten, passthrough_query)
+}
+
 pub(super) fn merge_query_params(
     base_query: Option<&str>,
     extra_param: Option<&str>,
@@ -360,9 +455,100 @@ pub(super) fn is_streaming_request(
         return true;
     }
 
+    // SAP AI Core Bedrock streaming is selected by the endpoint, not a body
+    // `stream` flag (which is stripped for the Bedrock schema).
+    if endpoint.contains("invoke-with-response-stream") {
+        return true;
+    }
+
     headers
         .get(axum::http::header::ACCEPT)
         .and_then(|value| value.to_str().ok())
         .map(|accept| accept.contains("text/event-stream"))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod sap_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rewrites_messages_to_invoke_non_stream() {
+        let body = json!({ "model": "claude-sonnet-4", "max_tokens": 10, "messages": [] });
+        let (path, _query) = rewrite_sap_claude_endpoint("/v1/messages", "d-sonnet", &body);
+        assert_eq!(path, "/v2/inference/deployments/d-sonnet/invoke");
+    }
+
+    #[test]
+    fn rewrites_messages_to_stream_endpoint_when_streaming() {
+        let body = json!({ "model": "claude-sonnet-4", "stream": true, "messages": [] });
+        let (path, _query) = rewrite_sap_claude_endpoint("/v1/messages", "d-sonnet", &body);
+        assert_eq!(
+            path,
+            "/v2/inference/deployments/d-sonnet/invoke-with-response-stream"
+        );
+    }
+
+    #[test]
+    fn preserves_query_string() {
+        let body = json!({ "model": "claude-sonnet-4", "messages": [] });
+        let (path, query) =
+            rewrite_sap_claude_endpoint("/v1/messages?beta=true", "d-sonnet", &body);
+        assert_eq!(path, "/v2/inference/deployments/d-sonnet/invoke?beta=true");
+        assert_eq!(query.as_deref(), Some("beta=true"));
+    }
+
+    #[test]
+    fn non_messages_path_passes_through() {
+        let body = json!({});
+        let (path, _query) = rewrite_sap_claude_endpoint("/v1/models", "d-sonnet", &body);
+        assert_eq!(path, "/v1/models");
+    }
+
+    #[test]
+    fn codex_responses_rewrites_to_deployment_responses() {
+        let (path, _q) = rewrite_sap_codex_endpoint("/responses", "d-gpt");
+        assert_eq!(path, "/v2/inference/deployments/d-gpt/responses");
+        let (path, _q) = rewrite_sap_codex_endpoint("/v1/responses", "d-gpt");
+        assert_eq!(path, "/v2/inference/deployments/d-gpt/responses");
+        // Query preserved.
+        let (path, q) = rewrite_sap_codex_endpoint("/responses?x=1", "d-gpt");
+        assert_eq!(path, "/v2/inference/deployments/d-gpt/responses?x=1");
+        assert_eq!(q.as_deref(), Some("x=1"));
+        // Non-responses path passes through.
+        let (path, _q) = rewrite_sap_codex_endpoint("/models", "d-gpt");
+        assert_eq!(path, "/models");
+    }
+
+    #[test]
+    fn gemini_path_model_and_rewrite() {
+        assert_eq!(
+            gemini_path_model("/v1beta/models/gemini-2.5-pro:generateContent").as_deref(),
+            Some("gemini-2.5-pro")
+        );
+        // resource-name form `models/x` is normalized.
+        assert_eq!(
+            gemini_path_model("/v1beta/models/models/gemini-2.5-pro:generateContent").as_deref(),
+            Some("gemini-2.5-pro")
+        );
+
+        let (path, _q) =
+            rewrite_sap_gemini_endpoint("/v1beta/models/gemini-2.5-pro:generateContent", "d-gem");
+        assert_eq!(
+            path,
+            "/v2/inference/deployments/d-gem/models/gemini-2.5-pro:generateContent"
+        );
+
+        // Streaming method + alt=sse query preserved.
+        let (path, q) = rewrite_sap_gemini_endpoint(
+            "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+            "d-gem",
+        );
+        assert_eq!(
+            path,
+            "/v2/inference/deployments/d-gem/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        );
+        assert_eq!(q.as_deref(), Some("alt=sse"));
+    }
 }
