@@ -1,3 +1,14 @@
+> [!IMPORTANT]
+> ### 🚀 Fork 增强特性：原生支持 SAP AI Core 企业级网关
+> 本仓库基于 [farion1231/cc-switch](https://github.com/farion1231/cc-switch) 构建，新增了 **SAP AI Core** 原生接入与本地 OAuth2 智能路由支持：
+> - **四大入口一键接入**：支持 **Claude Code**、**Claude Desktop**、**Codex**、**Antigravity / Gemini CLI** 直接通过 SAP BTP AI Core 调用 Claude、GPT 与 Gemini 模型。
+> - **Service Key 一键解析与 XSUAA OAuth2 自动鉴权**：支持直接粘贴 SAP AI Core Service Key JSON 自动填充凭据；内置 OAuth2 `client_credentials` Token 自动获取、缓存与刷新，敏感密钥仅保存在 CC Switch 内部，不写入各 Agent 配置文件。
+> - **Deployment 自动发现与端点重写**：自动调用 `/v2/lm/deployments` 匹配运行中的模型部署（无需手填 Deployment ID），自动注入 `AI-Resource-Group` 请求头，并按模型族重写为 Bedrock (`/invoke`)、OpenAI (`/responses`)、Vertex (`:generateContent`) 原生端点。
+> - **Claude 请求体自动整形**：自动适配 SAP AI Core 的 Bedrock-Anthropic Schema（注入 `anthropic_version`、`thinking` 转 adaptive、清理 `cache_control.scope`、白名单迁移 `anthropic-beta` 头等）。
+> - **兼容 macOS 26+ / Xcode 27+ 编译**：关闭 Cargo release 下宿主 `build-override`（proc-macro）的符号裁剪，规避 `llvm-strip` 引起的 Mach-O `LINKEDIT` 8 字节对齐报错。
+>
+> 📖 **配置与路由指南**：**[中文指南](docs/guides/claude-sap-ai-core-routing-guide-zh.md)** | **[English Guide](docs/guides/claude-sap-ai-core-routing-guide-en.md)**
+
 <div align="center">
 
 # CC Switch

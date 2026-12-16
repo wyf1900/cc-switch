@@ -1,3 +1,14 @@
+> [!IMPORTANT]
+> ### 🚀 Fork Highlights: Native SAP AI Core Support
+> This fork of [farion1231/cc-switch](https://github.com/farion1231/cc-switch) adds native **SAP AI Core** enterprise gateway integration and local OAuth2 routing across coding agents:
+> - **Multi-Agent Support**: Route **Claude Code**, **Claude Desktop**, **Codex**, and **Antigravity / Gemini CLI** directly through SAP BTP AI Core.
+> - **One-Paste Service Key & XSUAA OAuth2**: Paste your SAP AI Core Service Key JSON to auto-fill credentials. CC Switch handles OAuth2 `client_credentials` token exchange, caching, and auto-refresh locally without exposing secrets in agent config files.
+> - **Zero-Config Deployment Discovery**: Automatically queries `/v2/lm/deployments` to match running deployments by model family/name (no manual Deployment ID required), injects `AI-Resource-Group` headers, and rewrites requests to native upstream endpoints (Bedrock `/invoke`, OpenAI `/responses`, Vertex `:generateContent`).
+> - **Bedrock-Anthropic Payload Shaping (Claude)**: Automatically adapts Claude requests to SAP AI Core's Bedrock schema (`anthropic_version`, adaptive `thinking` translation, `cache_control.scope` stripping, and allow-listed `anthropic-beta` header promotion).
+> - **macOS 26+ / Xcode 27+ Build Fix**: Disables `strip` on host `build-override` proc-macro dylibs to avoid `dyld` Mach-O 8-byte `LINKEDIT` alignment errors.
+>
+> 📖 **Setup & Routing Guide**: **[English Guide](docs/guides/claude-sap-ai-core-routing-guide-en.md)** | **[中文指南](docs/guides/claude-sap-ai-core-routing-guide-zh.md)**
+
 <div align="center">
 
 # CC Switch
