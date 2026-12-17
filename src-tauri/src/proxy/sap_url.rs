@@ -286,6 +286,9 @@ pub fn apply_bedrock_body(body: &mut Value, anthropic_beta: Option<&str>) {
     if let Some(system) = obj.get_mut("system") {
         strip_cache_control_scope(system);
     }
+    if let Some(tools) = obj.get_mut("tools") {
+        strip_cache_control_scope(tools);
+    }
     if let Some(messages) = obj.get_mut("messages").and_then(Value::as_array_mut) {
         for message in messages.iter_mut() {
             if let Some(content) = message.get_mut("content") {
@@ -380,6 +383,98 @@ fn normalize_tool_use_input(content: &mut Value) {
             Some(other) => other.clone(),
         };
         obj.insert("input".to_string(), normalized);
+    }
+}
+
+/// JSON Schema integer constraint keys that proto3-JSON clients (notably
+/// Antigravity CLI) may encode as strings (e.g. `{"minLength": "1"}`).
+const GEMINI_SCHEMA_INT_KEYS: &[&str] = &[
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+    "minProperties",
+    "maxProperties",
+];
+
+/// Top-level Gemini request subtrees that may carry Schema objects. Scoping
+/// coercion to these prevents mutating user data under `contents`.
+const GEMINI_SCHEMA_BEARING_KEYS: &[&str] = &["tools", "generationConfig", "generation_config"];
+
+/// Shape a Gemini (`generateContent` / `streamGenerateContent`) request body
+/// for SAP AI Core's Vertex AI deployment:
+///
+/// - strip `id` from `contents[*].parts[*].functionResponse` (AI Core rejects it);
+/// - rewrite `thinkingConfig.thinkingBudget: 0` → `-1` (dynamic; Cline defaults
+///   to 0 which AI Core rejects);
+/// - coerce proto3 string-encoded int64 JSON Schema constraints (`minLength`,
+///   `maxLength`, `minItems`, `maxItems`, `minProperties`, `maxProperties`)
+///   inside `tools` and `generationConfig` back to JSON integers (Antigravity
+///   CLI sends stringified int64 values).
+pub fn apply_gemini_body(body: &mut Value) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+
+    if let Some(contents) = obj.get_mut("contents").and_then(Value::as_array_mut) {
+        for content in contents.iter_mut() {
+            let Some(parts) = content.get_mut("parts").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for part in parts.iter_mut() {
+                for key in ["functionResponse", "function_response"] {
+                    if let Some(fr) = part.get_mut(key).and_then(Value::as_object_mut) {
+                        fr.remove("id");
+                    }
+                }
+            }
+        }
+    }
+
+    for cfg_key in ["generationConfig", "generation_config"] {
+        let Some(cfg) = obj.get_mut(cfg_key).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        for tc_key in ["thinkingConfig", "thinking_config"] {
+            let Some(tc) = cfg.get_mut(tc_key).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for budget_key in ["thinkingBudget", "thinking_budget"] {
+                if tc.get(budget_key).and_then(Value::as_i64) == Some(0) {
+                    tc.insert(budget_key.to_string(), json!(-1));
+                }
+            }
+        }
+    }
+
+    for key in GEMINI_SCHEMA_BEARING_KEYS {
+        if let Some(subtree) = obj.get_mut(*key) {
+            coerce_gemini_schema_int_strings(subtree);
+        }
+    }
+}
+
+fn coerce_gemini_schema_int_strings(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if GEMINI_SCHEMA_INT_KEYS.contains(&k.as_str()) {
+                    if let Some(s) = v.as_str() {
+                        if let Ok(n) = s.trim().parse::<i64>() {
+                            *v = json!(n);
+                            continue;
+                        }
+                    }
+                }
+                coerce_gemini_schema_int_strings(v);
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                coerce_gemini_schema_int_strings(item);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -586,6 +681,95 @@ mod tests {
         assert_eq!(
             body.pointer("/messages/0/content/0/cache_control/scope"),
             None
+        );
+    }
+
+    #[test]
+    fn bedrock_body_strips_cache_control_scope_on_tools() {
+        let mut body = json!({
+            "max_tokens": 1,
+            "tools": [{ "name": "t", "input_schema": {},
+                "cache_control": { "type": "ephemeral", "ttl": "1h", "scope": "global" } }],
+            "messages": []
+        });
+        apply_bedrock_body(&mut body, None);
+        assert_eq!(body.pointer("/tools/0/cache_control/scope"), None);
+        assert_eq!(
+            body.pointer("/tools/0/cache_control/ttl")
+                .and_then(Value::as_str),
+            Some("1h")
+        );
+    }
+
+    #[test]
+    fn gemini_body_strips_function_response_id_fixes_thinking_budget_and_coerces_schema_ints() {
+        let mut body = json!({
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        { "functionResponse": { "id": "call_1", "name": "read", "response": { "minLength": "99" } } }
+                    ]
+                }
+            ],
+            "tools": [{
+                "functionDeclarations": [{
+                    "name": "read",
+                    "parameters": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "path": { "type": "STRING", "minLength": "1", "maxLength": "256" },
+                            "items": { "type": "ARRAY", "minItems": "0", "maxItems": "10" }
+                        }
+                    }
+                }]
+            }],
+            "generationConfig": {
+                "thinkingConfig": { "thinkingBudget": 0 },
+                "responseSchema": { "type": "OBJECT", "minProperties": "1", "maxProperties": "5" }
+            }
+        });
+
+        apply_gemini_body(&mut body);
+
+        assert_eq!(
+            body.pointer("/contents/0/parts/0/functionResponse/id"),
+            None
+        );
+        // Untouched inside `contents`!
+        assert_eq!(
+            body.pointer("/contents/0/parts/0/functionResponse/response/minLength"),
+            Some(&json!("99"))
+        );
+        // Coerced inside `tools` and `generationConfig`.
+        assert_eq!(
+            body.pointer("/tools/0/functionDeclarations/0/parameters/properties/path/minLength"),
+            Some(&json!(1))
+        );
+        assert_eq!(
+            body.pointer("/tools/0/functionDeclarations/0/parameters/properties/path/maxLength"),
+            Some(&json!(256))
+        );
+        assert_eq!(
+            body.pointer("/tools/0/functionDeclarations/0/parameters/properties/items/minItems"),
+            Some(&json!(0))
+        );
+        assert_eq!(
+            body.pointer("/tools/0/functionDeclarations/0/parameters/properties/items/maxItems"),
+            Some(&json!(10))
+        );
+        assert_eq!(
+            body.pointer("/generationConfig/responseSchema/minProperties"),
+            Some(&json!(1))
+        );
+        assert_eq!(
+            body.pointer("/generationConfig/responseSchema/maxProperties"),
+            Some(&json!(5))
+        );
+        // thinkingBudget 0 → -1.
+        assert_eq!(
+            body.pointer("/generationConfig/thinkingConfig/thinkingBudget"),
+            Some(&json!(-1))
         );
     }
 

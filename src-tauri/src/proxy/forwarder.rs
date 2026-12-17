@@ -97,6 +97,9 @@ pub struct ForwardResult {
     /// 活跃连接 RAII guard：随响应一起流转到 response_processor / handle_claude_transform，
     /// 最终被 move 进流式 body future（或非流式响应作用域），覆盖整个响应生命周期。
     pub(crate) connection_guard: Option<ActiveConnectionGuard>,
+    /// SAP AI Core Codex Responses bidirectional custom-tool bridge state for
+    /// this request (used by the response handler to unwrap bridged function calls).
+    pub(crate) sap_responses_bridge: Option<crate::proxy::sap_responses::SapResponsesBridgeState>,
 }
 
 pub struct ForwardError {
@@ -208,6 +211,9 @@ pub struct RequestForwarder {
     /// 最近一次 `forward()` 定下的出站模型名，失败时随 [`ForwardError`] 交给日志。
     /// 每次 `forward()` 开头清空，映射失败等没走到出站的尝试留 None（日志回落到请求名）。
     last_outbound_model: std::sync::Mutex<Option<String>>,
+    /// 最近一次 `forward()` 为 SAP AI Core Codex Responses 记录的自定义工具桥接状态。
+    last_sap_responses_bridge:
+        std::sync::Mutex<Option<crate::proxy::sap_responses::SapResponsesBridgeState>>,
     /// 隐私过滤配置。在 [`Self::forward`] 里对定稿的上游请求体执行，每次尝试都会执行。
     privacy_filter: PrivacyFilterConfig,
     #[cfg(test)]
@@ -373,6 +379,7 @@ impl RequestForwarder {
             stack_request: false,
             failover_chain: false,
             last_outbound_model: std::sync::Mutex::new(None),
+            last_sap_responses_bridge: std::sync::Mutex::new(None),
             privacy_filter: PrivacyFilterConfig::default(),
             #[cfg(test)]
             test_copilot_auth: None,
@@ -502,6 +509,24 @@ impl RequestForwarder {
             .lock()
             .ok()
             .and_then(|slot| slot.clone())
+    }
+
+    fn set_last_sap_responses_bridge(
+        &self,
+        bridge: Option<crate::proxy::sap_responses::SapResponsesBridgeState>,
+    ) {
+        if let Ok(mut slot) = self.last_sap_responses_bridge.lock() {
+            *slot = bridge;
+        }
+    }
+
+    fn take_last_sap_responses_bridge(
+        &self,
+    ) -> Option<crate::proxy::sap_responses::SapResponsesBridgeState> {
+        self.last_sap_responses_bridge
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
     }
 
     /// 标记为 Stack 模型的请求。
@@ -653,6 +678,7 @@ impl RequestForwarder {
             codex_upstream_format,
             outbound_model,
             connection_guard: None,
+            sap_responses_bridge: self.take_last_sap_responses_bridge(),
         };
         if !self.routing_state_enabled() {
             return result;
@@ -1524,6 +1550,7 @@ impl RequestForwarder {
         } = *attempt;
         *codex_upstream_format_out = None;
         self.set_last_outbound_model(None);
+        self.set_last_sap_responses_bridge(None);
 
         // 卡片选了上游流式模式（#10139、#8884）：在任何协议转换之前改 `stream`
         // （Gemini CLI 改端点），成功响应在下方还原成客户端要的形态。
@@ -2008,14 +2035,22 @@ impl RequestForwarder {
             )
         };
 
-        // Bedrock body shaping applies only to Claude (Anthropic schema). Codex
-        // (Responses) and Antigravity (Gemini) forward to SAP's native schemas
-        // unchanged.
-        if provider.is_sap_ai_core() && adapter.name() == "Claude" {
-            let anthropic_beta = headers
-                .get("anthropic-beta")
-                .and_then(|value| value.to_str().ok());
-            crate::proxy::sap_url::apply_bedrock_body(&mut mapped_body, anthropic_beta);
+        // Per-family SAP AI Core body shaping for Claude (Bedrock) and Gemini
+        // (Vertex). Codex (Azure Responses) shaping runs below after generic
+        // native Responses cleanups so it sees the finalized request body.
+        if provider.is_sap_ai_core() {
+            match adapter.name() {
+                "Claude" => {
+                    let anthropic_beta = headers
+                        .get("anthropic-beta")
+                        .and_then(|value| value.to_str().ok());
+                    crate::proxy::sap_url::apply_bedrock_body(&mut mapped_body, anthropic_beta);
+                }
+                "Antigravity" | "Gemini" => {
+                    crate::proxy::sap_url::apply_gemini_body(&mut mapped_body);
+                }
+                _ => {}
+            }
         }
 
         let codex_chat_base_is_full_endpoint =
@@ -2349,6 +2384,22 @@ impl RequestForwarder {
                 "[Codex] Dropped OpenAI-only request fields for a third-party upstream (provider={})",
                 provider.id
             );
+        }
+
+        // SAP AI Core native Responses (Azure OpenAI): strip re-submitted
+        // reasoning.encrypted_content (404s on turn 2+), bidirectionally bridge
+        // `type: "custom"` tools (e.g. Codex `apply_patch`), and filter other
+        // unsupported hosted tool types (web_search / tool_search).
+        if provider.is_sap_ai_core()
+            && matches!(app_type, AppType::Codex)
+            && !codex_responses_to_chat
+            && !codex_responses_to_anthropic
+        {
+            let bridge = crate::proxy::sap_responses::shape_sap_responses_body(&mut request_body);
+            if bridge.has_custom_tools() {
+                privacy_dirty = true;
+            }
+            self.set_last_sap_responses_bridge(Some(bridge));
         }
 
         // Stack 请求发往禁用或拒收托管 `web_search` 的原生 Responses 上游时，去掉这个工具，

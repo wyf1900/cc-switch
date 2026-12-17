@@ -234,6 +234,7 @@ fn test_forwarder(
         stack_request: false,
         failover_chain: false,
         last_outbound_model: std::sync::Mutex::new(None),
+        last_sap_responses_bridge: std::sync::Mutex::new(None),
         privacy_filter: PrivacyFilterConfig::default(),
         test_copilot_auth: None,
         copilot_auto_sessions: Arc::new(

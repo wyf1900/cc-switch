@@ -21,9 +21,12 @@ CC Switch 让每个 agent 连自己的**本地路由**、照常说自己的原�
 2. 调 `GET /v2/lm/deployments` 自动发现 deployment，按请求模型（或唯一运行中的 deployment）选中一个——**你无需填 deployment ID**。
 3. 按模型族把请求改写到该 deployment 的原生端点（见上表）。
 4. 注入 `Authorization: Bearer` 和 `AI-Resource-Group`。
-5. **仅 Claude** 会把 body 整形成 SAP 的 Bedrock-Anthropic schema（加 `anthropic_version`；去掉 `model`、`stream`、`context_management`；剥 `cache_control.scope`；`thinking` 转成 adaptive；把白名单内的 `anthropic-beta` 头搬进 body）。Codex（Responses）和 Antigravity（Gemini）原样转发到 SAP 原生 schema。
+5. 按模型族做必要的 SAP 兼容整形：
+   - **Claude**：整形成 SAP 的 Bedrock-Anthropic schema（加 `anthropic_version`；去掉 `model`、`stream`、`context_management`；剥 `cache_control.scope`；`thinking` 转成 `adaptive` + `output_config.effort`；`tool_use.input` 归一化；把白名单内的 `anthropic-beta` 头搬进 body）。
+   - **Codex（Responses）**：剥离多轮回传的 `reasoning.encrypted_content`（避免 SAP Azure 404）；将 `type: "custom"` 工具（如 `apply_patch`）及历史 `custom_tool_call`/`output` 双向桥接为 `function` 并剥离 Azure 不支持的托管工具类型；流式响应自动补齐 SAP 省略的 SSE `event:` 头并将流式/非流式调用还原为原生 `custom_tool_call`。
+   - **Antigravity / Gemini**：剥离 SAP 拒收的 `functionResponse.id`；将 `thinkingBudget: 0` 改写为 `-1`（动态）；把 `tools`/`generationConfig` 里 proto3 字符串化的整数 JSON Schema 约束（如 `"minLength": "1"`）转回数字。
 
-响应保持各 agent 的原生结构（SAP 对 Claude 返回 Anthropic 原生 SSE，Codex 返回 OpenAI SSE，Antigravity 返回 Gemini SSE），无需对响应做转换。
+响应保持各 agent 的原生结构（SAP 对 Claude 返回 Anthropic 原生 SSE，Codex 返回补齐 `event:` 头与自定义工具解包后的 OpenAI Responses SSE，Antigravity 返回 Gemini 原生 SSE）。
 
 ## 前置条件
 
@@ -62,5 +65,5 @@ CC Switch 调 `GET /v2/lm/deployments`（带短缓存）挑一个**运行中**�
 
 ## 限制
 
-- **目前只有 Claude 做了 body 整形**。Codex/Antigravity 原样转发；若你的租户 deployment 需要微调，带样例提 issue——按模型族的路由是隔离的，改起来很直接。
+- **仅对已知 SAP 兼容差异做最小整形**：各模型族仍走原生端点并保留绝大部分原生字段与 Prompt Cache 能力；若你的租户 deployment 有新差异，带样例提 issue 即可按模型族隔离扩展。
 - **编辑已有供应商**会重新打开同一个服务密钥面板；换密钥时改字段（或重贴 JSON）再保存即可。

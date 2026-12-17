@@ -21,9 +21,12 @@ CC Switch keeps each agent pointed at its **local route**, still speaking its ow
 2. Discovers the deployments via `GET /v2/lm/deployments` and picks the one for the request's model (or the single running deployment) — **you never paste a deployment ID**.
 3. Rewrites the request to that deployment's native endpoint for the model family (table above).
 4. Injects `Authorization: Bearer` and `AI-Resource-Group`.
-5. For Claude only, shapes the body for SAP's Bedrock-Anthropic schema (adds `anthropic_version`; drops `model`, `stream`, `context_management`; strips `cache_control.scope`; translates `thinking` to SAP's adaptive form; lifts allow-listed `anthropic-beta` header features into the body). Codex (Responses) and Antigravity (Gemini) forward to SAP's native schemas unchanged.
+5. Applies minimal per-family SAP compatibility shaping:
+   - **Claude**: shapes the body for SAP's Bedrock-Anthropic schema (adds `anthropic_version`; drops `model`, `stream`, `context_management`; strips `cache_control.scope`; translates `thinking` to SAP's `adaptive` + `output_config.effort`; normalizes `tool_use.input`; lifts allow-listed `anthropic-beta` header features into the body).
+   - **Codex (Responses)**: strips re-submitted `reasoning.encrypted_content` (avoids SAP Azure 404 on turn 2+); bidirectionally bridges `type: "custom"` tools (such as `apply_patch`) and multi-turn `custom_tool_call`/`output` items through `function` tools while filtering unsupported hosted tool types; synthesizes missing SSE `event:` headers and unwraps streaming/non-streaming responses back to native `custom_tool_call` events.
+   - **Antigravity / Gemini**: strips `functionResponse.id` (rejected by AI Core); rewrites `thinkingBudget: 0` → `-1` (dynamic); coerces proto3 string-encoded integer JSON Schema constraints (e.g. `"minLength": "1"`) under `tools` and `generationConfig` back to JSON numbers.
 
-Responses stay in each agent's native shape (SAP returns Anthropic-native SSE for Claude, OpenAI SSE for Codex, Gemini SSE for Antigravity), so no response-side conversion is needed.
+Responses stay in each agent's native shape (Anthropic-native SSE for Claude, OpenAI Responses SSE with synthesized `event:` headers & unwrapped custom tool calls for Codex, Gemini-native SSE for Antigravity).
 
 ## Prerequisites
 
@@ -62,5 +65,5 @@ Run a prompt in the agent. In the CC Switch proxy log you should see the request
 
 ## Limits
 
-- **Claude only, for now, has body reshaping.** Codex/Antigravity forward unchanged; if your tenant's deployment needs a tweak, open an issue with a sample — the per-family routing is isolated and easy to adjust.
+- **Minimal SAP-only shaping:** Each model family still routes directly to its native deployment endpoint and preserves native features and prompt caching. If your tenant's deployment exhibits a new quirk, open an issue with a sample — per-family shaping is isolated and easy to extend.
 - **Editing an existing provider** re-opens the same service-key panel; to rotate the key, update the fields (or re-paste the JSON) and save.
